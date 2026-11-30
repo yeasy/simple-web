@@ -27,17 +27,20 @@ $ docker run --rm -it -p 80:80 yeasy/simple-web:latest
 ```
 
 # Which image is based on?
-The image is based on python:2.7
+The image is based on `python:3.12-slim`.
 
 # What has been changed?
 Add the index.py code.
 
 
-# Supported Docker versions
+# Build and test locally
 
-This image is officially supported on Docker version 1.7.1.
+```sh
+docker build -t simple-web-local .
+docker run --rm -p 127.0.0.1:8080:80 simple-web-local
+```
 
-Support for older versions (down to 1.0) is provided on a best-effort basis.
+Open `http://127.0.0.1:8080/` and refresh to see the visit count increase.
 
 # User Feedback
 ## Documentation

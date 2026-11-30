@@ -1,7 +1,5 @@
-FROM python:2.7
+FROM python:3.12-slim
 EXPOSE 80
 WORKDIR /code
-ADD . /code
-RUN touch index.html
-CMD python index.py
-
+COPY index.py .
+CMD ["python", "index.py"]

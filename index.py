@@ -1,69 +1,67 @@
-#!/usr/bin/python
-#authors: yeasy.github.com
-#date: 2013-07-05
-
-import sys
-import BaseHTTPServer
-from SimpleHTTPServer import SimpleHTTPRequestHandler
-import socket
-import fcntl
-import struct
+#!/usr/bin/env python3
+import os
 import pickle
-from datetime import datetime
+import sys
 from collections import OrderedDict
+from datetime import datetime
+from html import escape
+from http.server import HTTPServer, SimpleHTTPRequestHandler
+from pathlib import Path
+from urllib.parse import urlsplit
+
+
+class VisitHistoryReader(pickle.Unpickler):
+    """Read the OrderedDict written by previous versions of this demo."""
+
+    def find_class(self, module, name):
+        if (module, name) == ("collections", "OrderedDict"):
+            return OrderedDict
+        raise pickle.UnpicklingError("unexpected visit history type")
+
 
 class HandlerClass(SimpleHTTPRequestHandler):
-    def get_ip_address(self,ifname):
-        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        return socket.inet_ntoa(fcntl.ioctl(
-            s.fileno(),
-            0x8915,  # SIOCGIFADDR
-            struct.pack('256s', ifname[:15])
-        )[20:24])
-    def log_message(self, format, *args):
-        if len(args) < 3 or "200" not in args[1]:
-            return
+    def send_head(self):
+        if urlsplit(self.path).path in ("/", "/index.html"):
+            self.update_visits()
+        return super().send_head()
+
+    def update_visits(self):
+        history = Path("pickle_data.txt")
         try:
-            request = pickle.load(open("pickle_data.txt","r"))
-        except:
-            request=OrderedDict()
-        time_now = datetime.now()
-        ts = time_now.strftime('%Y-%m-%d %H:%M:%S')
-        server = self.get_ip_address('eth0')
-        host=self.address_string()
-        addr_pair = (host,server)
-        if addr_pair not in request:
-            request[addr_pair]=[1,ts]
-        else:
-            num = request[addr_pair][0]+1
-            del request[addr_pair]
-            request[addr_pair]=[num,ts]
-        file=open("index.html", "w")
-        file.write("<!DOCTYPE html> <html> <body><center><h1><font color=\"blue\" face=\"Georgia, Arial\" size=8><em>Real</em></font> Visit Results</h1></center>");
-        for pair in request:
-            if pair[0] == host:
-                guest = "LOCAL: "+pair[0]
-            else:
-                guest = pair[0]
-            if (time_now-datetime.strptime(request[pair][1],'%Y-%m-%d %H:%M:%S')).seconds < 3:
-                file.write("<p style=\"font-size:150%\" >#"+ str(request[pair][1]) +": <font color=\"red\">"+str(request[pair][0])+ "</font> requests " + "from &lt<font color=\"blue\">"+guest+"</font>&gt to WebServer &lt<font color=\"blue\">"+pair[1]+"</font>&gt</p>")
-            else:
-                file.write("<p style=\"font-size:150%\" >#"+ str(request[pair][1]) +": <font color=\"maroon\">"+str(request[pair][0])+ "</font> requests " + "from &lt<font color=\"navy\">"+guest+"</font>&gt to WebServer &lt<font color=\"navy\">"+pair[1]+"</font>&gt</p>")
-        file.write("</body> </html>");
-        file.close()
-        pickle.dump(request,open("pickle_data.txt","w"))
+            with history.open("rb") as stream:
+                visits = VisitHistoryReader(stream).load()
+        except (FileNotFoundError, EOFError, pickle.UnpicklingError):
+            visits = OrderedDict()
 
-if __name__ == '__main__':
-    try:
-        ServerClass  = BaseHTTPServer.HTTPServer
-        Protocol     = "HTTP/1.0"
-        addr = len(sys.argv) < 2 and "0.0.0.0" or sys.argv[1]
-        port = len(sys.argv) < 3 and 80 or int(sys.argv[2])
-        HandlerClass.protocol_version = Protocol
-        httpd = ServerClass((addr, port), HandlerClass)
-        sa = httpd.socket.getsockname()
-        print "Serving HTTP on", sa[0], "port", sa[1], "..."
-        httpd.serve_forever()
-    except:
-        exit()
+        client = self.client_address[0]
+        server = self.connection.getsockname()[0]
+        key = (client, server)
+        now = datetime.now()
+        stamp = now.strftime("%Y-%m-%d %H:%M:%S")
+        visits[key] = [visits.get(key, [0])[0] + 1, stamp]
+        visits.move_to_end(key)
 
+        temp = history.with_suffix(".tmp")
+        with temp.open("wb") as stream:
+            pickle.dump(visits, stream)
+        os.replace(temp, history)
+
+        rows = ["<!doctype html><html><body><h1>Real Visit Results</h1>"]
+        for (source, destination), (count, timestamp) in visits.items():
+            age = (now - datetime.strptime(timestamp, "%Y-%m-%d %H:%M:%S")).total_seconds()
+            color = "red" if age < 3 else "maroon"
+            guest = "LOCAL: " + source if source == client else source
+            rows.append(
+                f'<p>#{timestamp}: <span style="color:{color}">{count}</span> requests '
+                f'from &lt;{escape(guest)}&gt; to WebServer &lt;{escape(destination)}&gt;</p>'
+            )
+        rows.append("</body></html>")
+        Path("index.html").write_text("\n".join(rows), encoding="utf-8")
+
+
+if __name__ == "__main__":
+    address = sys.argv[1] if len(sys.argv) > 1 else "0.0.0.0"
+    port = int(sys.argv[2]) if len(sys.argv) > 2 else 80
+    with HTTPServer((address, port), HandlerClass) as server:
+        print(f"Serving HTTP on {address} port {server.server_port}", flush=True)
+        server.serve_forever()
