@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import json
 import os
 import pickle
 import sys
@@ -8,6 +9,9 @@ from html import escape
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
+MAX_VISITORS = 1000
+HISTORY = Path("visits.json")
+
 
 class VisitHistoryReader(pickle.Unpickler):
     """Read the OrderedDict written by previous versions of this demo."""
@@ -16,6 +20,19 @@ class VisitHistoryReader(pickle.Unpickler):
         if (module, name) == ("collections", "OrderedDict"):
             return OrderedDict
         raise pickle.UnpicklingError("unexpected visit history type")
+
+
+def load_visits():
+    try:
+        with HISTORY.open(encoding="utf-8") as stream:
+            return OrderedDict(((src, dst), [n, stamp]) for src, dst, n, stamp in json.load(stream))
+    except FileNotFoundError:
+        # Import trusted legacy counters once and leave the original file intact.
+        try:
+            with Path("pickle_data.txt").open("rb") as stream:
+                return VisitHistoryReader(stream).load()
+        except (FileNotFoundError, EOFError, pickle.UnpicklingError):
+            return OrderedDict()
 
 
 class HandlerClass(BaseHTTPRequestHandler):
@@ -47,12 +64,7 @@ class HandlerClass(BaseHTTPRequestHandler):
             self.wfile.write(body)
 
     def update_visits(self):
-        history = Path("pickle_data.txt")
-        try:
-            with history.open("rb") as stream:
-                visits = VisitHistoryReader(stream).load()
-        except (FileNotFoundError, EOFError, pickle.UnpicklingError):
-            visits = OrderedDict()
+        visits = load_visits()
 
         client = self.client_address[0]
         server = self.connection.getsockname()[0]
@@ -62,10 +74,13 @@ class HandlerClass(BaseHTTPRequestHandler):
         visits[key] = [visits.get(key, [0])[0] + 1, stamp]
         visits.move_to_end(key)
 
-        temp = history.with_suffix(".tmp")
-        with temp.open("wb") as stream:
-            pickle.dump(visits, stream)
-        os.replace(temp, history)
+        while len(visits) > MAX_VISITORS:
+            visits.popitem(last=False)
+
+        temp = HISTORY.with_suffix(".tmp")
+        with temp.open("w", encoding="utf-8") as stream:
+            json.dump([[*pair, *data] for pair, data in visits.items()], stream)
+        os.replace(temp, HISTORY)
 
         rows = ["<!doctype html><html><body><h1>Real Visit Results</h1>"]
         for (source, destination), (count, timestamp) in visits.items():

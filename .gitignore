@@ -18,3 +18,5 @@ _book
 __pycache__/
 /pickle_data.txt
 /pickle_data.tmp
+/visits.json
+/visits.tmp

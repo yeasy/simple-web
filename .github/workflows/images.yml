@@ -10,7 +10,10 @@ permissions:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        runner: [ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -21,6 +24,7 @@ jobs:
           docker build -t simple-web:test .
           id=$(docker run -d -p 127.0.0.1:8080:80 simple-web:test)
           trap 'docker rm -f "$id"' EXIT
+          test "$(docker exec "$id" id -u)" = 10001
           curl --retry 8 --retry-all-errors --retry-delay 1 -fsS http://127.0.0.1:8080/healthz | grep -x ok
           curl -fsS http://127.0.0.1:8080/ | grep -F '>1</span> requests'
           curl -fsS http://127.0.0.1:8080/ | grep -F '>2</span> requests'
@@ -28,6 +32,10 @@ jobs:
   release:
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     needs: test
+    concurrency: docker-hub-release
+    defaults:
+      run:
+        shell: bash
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -35,17 +43,45 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Build versioned images and publish checksums
+      - name: Sign in to Docker Hub
+        env:
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          printf '%s' "$DOCKERHUB_TOKEN" | docker login -u yeasy --password-stdin
+      - name: Publish and verify the versioned image
+        env:
+          IMAGE: yeasy/simple-web
+        run: |
+          docker buildx create --driver docker-container --use
+          docker buildx build --platform linux/amd64,linux/arm64 --push \
+            -t "$IMAGE:$GITHUB_REF_NAME" .
+          docker buildx imagetools inspect --raw "$IMAGE:$GITHUB_REF_NAME" |
+            jq -e '[.manifests[].platform | select(.os == "linux") | .architecture] | sort == ["amd64","arm64"]'
+          docker run --rm --pull always "$IMAGE:$GITHUB_REF_NAME" python -c 'import os; assert os.getuid() == 10001'
+          for arch in amd64 arm64; do
+            docker pull --platform "linux/$arch" "$IMAGE:$GITHUB_REF_NAME"
+            docker save --platform "linux/$arch" "$IMAGE:$GITHUB_REF_NAME" | gzip > "simple-web-linux-$arch.tar.gz"
+          done
+          sha256sum simple-web-linux-*.tar.gz > SHA256SUMS
+      - name: Publish offline archives
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          for arch in amd64 arm64; do
-            docker buildx build --platform "linux/$arch" -t "yeasy/simple-web:$GITHUB_REF_NAME" \
-              --output "type=docker,dest=simple-web-linux-$arch.tar" .
-            gzip "simple-web-linux-$arch.tar"
-          done
-          sha256sum simple-web-linux-*.tar.gz > SHA256SUMS
           gh release create "$GITHUB_REF_NAME" --verify-tag --title "simple-web $GITHUB_REF_NAME" \
-            --notes "Download the archive for your Linux architecture and verify it against SHA256SUMS. See the README for docker load instructions." \
+            --notes "Run on AMD64 or ARM64 with \`docker run --rm -p 127.0.0.1:8080:80 yeasy/simple-web:$GITHUB_REF_NAME\`. See [Docker Hub](https://hub.docker.com/r/yeasy/simple-web) or verify the offline archive with SHA256SUMS." \
             SHA256SUMS simple-web-linux-*.tar.gz
+      - name: Preserve the original image and promote this release
+        env:
+          IMAGE: yeasy/simple-web
+        run: |
+          original=sha256:356de309052fe233ba08eb4c9ad85ab89398f31555e8777326d57307ac913727
+          digest() {
+            docker buildx imagetools inspect --raw "$IMAGE:$1" | sha256sum | cut -d' ' -f1
+          }
+          if [[ "$(digest latest)" == "${original#sha256:}" ]]; then
+            docker buildx imagetools create --prefer-index=false -t "$IMAGE:legacy" "$IMAGE@$original"
+          fi
+          test "$(digest legacy)" = "${original#sha256:}"
+          docker buildx imagetools create -t "$IMAGE:latest" "$IMAGE:$GITHUB_REF_NAME"
+          test "$(digest latest)" = "$(digest "$GITHUB_REF_NAME")"
