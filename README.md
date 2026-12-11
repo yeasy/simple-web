@@ -1,58 +1,57 @@
-simple_web
-===
-A simple web server that outputs the IP addresses of the source and destination, very useful for testing loadbalancer to show real requests.
+# simple-web
 
-# Supported tags and respective Dockerfile links
+See which backend answered a request. Each visit shows the TCP client's IP
+address, the server's local IP address and a count for that pair. Behind a load
+balancer the client address is usually the proxy. Refresh the page to compare
+backends. Each container keeps its own counts.
 
-* [`latest` (latest/Dockerfile)](https://github.com/yeasy/simple-web/blob/master/Dockerfile)
+## Run a release
 
-For more information about this image and its history, please see the relevant manifest file in the [`yeasy/simple-web` GitHub repo](https://github.com/yeasy/simple-web).
+Download the Linux archive matching your Docker host from
+[Releases](https://github.com/yeasy/simple-web/releases), along with
+`SHA256SUMS`. Use `arm64` on Apple silicon and `amd64` on Intel or AMD.
+For example, on an ARM64 host with the v1.0.0 release:
 
-# What is simple-web?
-[simple-web](https://github.com/yeasy/simple-web) is a simple web to show the source and destination IP addresses of the received requests information, written in python.
-
-
-# How to use this image?
-The docker image is auto built at [https://registry.hub.docker.com/u/yeasy/simple-web/](https://registry.hub.docker.com/u/yeasy/simple-web/).
-
-
-## In Dockerfile
 ```sh
-FROM yeasy/simple-web:latest
+grep 'simple-web-linux-arm64.tar.gz$' SHA256SUMS | shasum -a 256 -c -
+docker load -i simple-web-linux-arm64.tar.gz
+docker run --rm -p 127.0.0.1:8080:80 yeasy/simple-web:v1.0.0
 ```
 
-## Local Run
-```sh
-$ docker run --rm -it -p 80:80 yeasy/simple-web:latest
-```
+## Build from source
 
-# Which image is based on?
-The image is based on `python:3.12-slim`.
-
-# What has been changed?
-Add the index.py code.
-
-
-# Build and test locally
+The [Docker Hub `latest` tag](https://hub.docker.com/r/yeasy/simple-web/tags)
+is a legacy Linux amd64 image from 2018. Build this checkout for the Python
+3.12 version with a health check.
 
 ```sh
 docker build -t simple-web-local .
 docker run --rm -p 127.0.0.1:8080:80 simple-web-local
 ```
 
-Open `http://127.0.0.1:8080/` and refresh to see the visit count increase.
+Open [the visit counter](http://127.0.0.1:8080/) in your browser. Try the
+following from a second terminal.
 
-# User Feedback
-## Documentation
-Be sure to familiarize yourself with the [repository's `README.md`](https://github.com/yeasy/simple-web/blob/master/README.md) file before attempting a pull request.
+```sh
+curl -fsS http://127.0.0.1:8080/healthz
+curl -fsS http://127.0.0.1:8080/
+```
 
-## Issues
-If you have any problems with or questions about this image, please contact us through a [GitHub issue](https://github.com/yeasy/simple-web/issues).
+Only `GET /` and `GET /index.html` record visits. Use `/healthz` for probes.
+It returns `ok`. A `HEAD` request also leaves the count unchanged.
 
-You can also reach many of the official image maintainers via the email.
+The page shows previous visitors' addresses. Run this demo on a trusted
+network. History lives in `pickle_data.txt` in the working directory and is
+lost when the container is removed. Only reuse a history file you trust.
 
-## Contributing
+## Run without Docker
 
-You are invited to contribute new features, fixes, or updates, large or small; we are always thrilled to receive pull requests, and do our best to process them as fast as we can.
+With Python 3.12, run the tests and start a local instance from the checkout.
 
-Before you start to code, we recommend discussing your plans through a [GitHub issue](https://github.com/yeasy/simple-web/issues), especially for more ambitious contributions. This gives other contributors a chance to point you in the right direction, give you feedback on your design, and help you find out if someone else is working on the same thing.
+```sh
+python3 -m unittest -v
+python3 index.py 127.0.0.1 8080
+```
+
+The two optional arguments are the bind address and port. The defaults are
+`0.0.0.0` and `80`.

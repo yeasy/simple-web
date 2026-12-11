@@ -1,0 +1,51 @@
+name: Test and package images
+on:
+  pull_request:
+  push:
+    branches: [master]
+    tags: ['v[0-9]*.[0-9]*.[0-9]*']
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: python3 -m unittest -v
+      - name: Verify the container and visit counter
+        run: |
+          docker build -t simple-web:test .
+          id=$(docker run -d -p 127.0.0.1:8080:80 simple-web:test)
+          trap 'docker rm -f "$id"' EXIT
+          curl --retry 8 --retry-all-errors --retry-delay 1 -fsS http://127.0.0.1:8080/healthz | grep -x ok
+          curl -fsS http://127.0.0.1:8080/ | grep -F '>1</span> requests'
+          curl -fsS http://127.0.0.1:8080/ | grep -F '>2</span> requests'
+
+  release:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build versioned images and publish checksums
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          for arch in amd64 arm64; do
+            docker buildx build --platform "linux/$arch" -t "yeasy/simple-web:$GITHUB_REF_NAME" \
+              --output "type=docker,dest=simple-web-linux-$arch.tar" .
+            gzip "simple-web-linux-$arch.tar"
+          done
+          sha256sum simple-web-linux-*.tar.gz > SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "simple-web $GITHUB_REF_NAME" \
+            --notes "Download the archive for your Linux architecture and verify it against SHA256SUMS. See the README for docker load instructions." \
+            SHA256SUMS simple-web-linux-*.tar.gz

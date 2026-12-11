@@ -5,9 +5,8 @@ import sys
 from collections import OrderedDict
 from datetime import datetime
 from html import escape
-from http.server import HTTPServer, SimpleHTTPRequestHandler
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
-from urllib.parse import urlsplit
 
 
 class VisitHistoryReader(pickle.Unpickler):
@@ -19,11 +18,33 @@ class VisitHistoryReader(pickle.Unpickler):
         raise pickle.UnpicklingError("unexpected visit history type")
 
 
-class HandlerClass(SimpleHTTPRequestHandler):
-    def send_head(self):
-        if urlsplit(self.path).path in ("/", "/index.html"):
-            self.update_visits()
-        return super().send_head()
+class HandlerClass(BaseHTTPRequestHandler):
+    def do_HEAD(self):
+        self.serve_page(head=True)
+
+    def do_GET(self):
+        self.serve_page(head=False)
+
+    def serve_page(self, *, head):
+        path = self.path.partition("?")[0]
+        if path == "/healthz":
+            content_type = "text/plain"
+            body = b"ok\n"
+        elif path in ("/", "/index.html"):
+            content_type = "text/html"
+            body = None if head else self.update_visits()
+        else:
+            self.send_error(404)
+            return
+
+        self.send_response(200)
+        self.send_header("Content-Type", content_type + "; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        if body is not None:
+            self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        if not head:
+            self.wfile.write(body)
 
     def update_visits(self):
         history = Path("pickle_data.txt")
@@ -56,7 +77,7 @@ class HandlerClass(SimpleHTTPRequestHandler):
                 f'from &lt;{escape(guest)}&gt; to WebServer &lt;{escape(destination)}&gt;</p>'
             )
         rows.append("</body></html>")
-        Path("index.html").write_text("\n".join(rows), encoding="utf-8")
+        return "\n".join(rows).encode("utf-8")
 
 
 if __name__ == "__main__":

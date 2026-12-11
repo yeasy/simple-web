@@ -14,3 +14,7 @@ _book
 *.epub
 *.mobi
 *.pdf
+
+__pycache__/
+/pickle_data.txt
+/pickle_data.tmp
